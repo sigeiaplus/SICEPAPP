@@ -1,0 +1,49 @@
+/* ============================================================
+   SIGEIA AVALIAÇÕES · Impressão dos cartões de respostas
+   ------------------------------------------------------------
+   A folha é um SVG de 186 × 135 mm (geometria.js). Na impressão
+   ela sai em tamanho real, sem escala: margem da página = 0 e a
+   folha centralizada, para os marcadores ficarem a 7 mm exatos.
+   ============================================================ */
+
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media print {
+  html, body { background: #fff; margin: 0; padding: 0; }
+
+  .sidenav,
+  .appbar,
+  .bottomnav,
+  .no-print,
+  .toast { display: none !important; }
+
+  .app { display: block; }
+  .app-main { display: block; }
+  .page { display: block; max-width: none; padding: 0; margin: 0; }
+
+  .sheet-wrap {
+    display: block;
+    padding: 0;
+    margin: 0;
+  }
+
+  .sheet {
+    width: 186mm;
+    max-width: 186mm;
+    height: 135mm;
+    aspect-ratio: auto;
+    margin: 8mm auto 0;
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .sheet svg { width: 186mm; height: 135mm; }
+}
