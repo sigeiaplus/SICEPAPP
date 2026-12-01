@@ -19,6 +19,7 @@ import cartoesScreen from './screens/cartoes.js';
 import leituraScreen from './screens/leitura.js';
 import resultadosScreen from './screens/resultados.js';
 import desempenhoScreen from './screens/desempenho.js';
+import configuracoesScreen from './screens/configuracoes.js';
 import { abrirPainelFila } from './screens/fila-painel.js';
 
 const NAV = [
@@ -28,6 +29,7 @@ const NAV = [
   { hash: '#/leitura', label: 'Leitura', icone: 'camera' },
   { hash: '#/resultados', label: 'Resultados', icone: 'chart' },
   { hash: '#/desempenho', label: 'Desempenho', icone: 'target' },
+  { hash: '#/configuracoes', label: 'Configurações', icone: 'settings' },
 ];
 
 const ROTAS = [
@@ -42,6 +44,7 @@ const ROTAS = [
   { re: /^#\/leitura$/, view: leituraScreen, titulo: 'Leitura de cartões' },
   { re: /^#\/resultados$/, view: resultadosScreen, titulo: 'Resultados' },
   { re: /^#\/desempenho$/, view: desempenhoScreen, titulo: 'Desempenho' },
+  { re: /^#\/configuracoes$/, view: configuracoesScreen, titulo: 'Configurações' },
 ];
 
 // #app é apenas um contêiner: a classe .app pertence ao shell montado por shell().
@@ -118,10 +121,6 @@ function shell(hash, conteudo, titulo) {
       <div>SIGEIA AVALIAÇÕES · ${esc(usuario?.nome || '')}</div>
       <div class="nav-actions">
         ${syncChip(estado)}
-        ${botaoRecarregar()}
-        <button class="icon-btn" type="button" data-sair title="Sair" aria-label="Sair">
-          ${icon('logout', 18)}
-        </button>
       </div>
     </div>
   </aside>`);
@@ -136,10 +135,6 @@ function shell(hash, conteudo, titulo) {
         </span>
       </div>
       ${syncChip(estado)}
-      ${botaoRecarregar()}
-      <button class="icon-btn" type="button" data-sair title="Sair" aria-label="Sair">
-        ${icon('logout', 18)}
-      </button>
     </header>
     <main class="page" id="view"></main>
   </div>`);

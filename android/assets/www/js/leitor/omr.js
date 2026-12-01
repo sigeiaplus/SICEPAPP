@@ -24,6 +24,9 @@ import {
 import { interpretarPayload, resumoQR } from './qr-caderno.js';
 import { GEOMETRIA_VERSAO, layoutCartao } from './geometria.js';
 
+/** Lado maior (px) da 1ª passada, rápida, da detecção dos marcadores. */
+const LADO_RAPIDO = 960;
+
 const CHAVE_PARAMS = 'sicep.omr.params';
 
 /* ---------------- Plano B: parâmetros ajustáveis e guardados ---------------- */
@@ -113,7 +116,11 @@ export async function processarCartao(cv, imagem, o = {}) {
   const nQuestoes = layout.numeros.length;
   const nAlts = (o.numAlternativas || 5);
 
-  const m = detectarMarcadores(cv, imagem, { maxLado: P.maxLado });
+  // Detecção em duas passadas: primeiro num quadro pequeno (~3x mais rápido). Só aceita esse
+  // resultado quando acha os 4 marcadores sem corte; qualquer dúvida repete no tamanho cheio,
+  // então nenhuma foto que antes passava passa a ser recusada.
+  let m = detectarMarcadores(cv, imagem, { maxLado: Math.min(P.maxLado, LADO_RAPIDO) });
+  if (!m.ok || m.cortado) m = detectarMarcadores(cv, imagem, { maxLado: P.maxLado });
   etapas.marcadores = {
     ok: m.ok, achados: m.achados ?? 0, ocupacao: m.ocupacao ?? null, margem: m.margem ?? null, cortado: !!m.cortado,
   };
@@ -128,7 +135,9 @@ export async function processarCartao(cv, imagem, o = {}) {
     // 1) QR: primeiro na folha endireitada; só depois na foto inteira.
     let texto = lerQRNaFolha(cv, al.rgba);
     let origem = texto ? 'folha' : null;
-    if (!texto) {
+    // Se o QR do caderno já foi lido no passo 1 (o.qrJaLido), a busca na foto inteira (cara, em
+    // várias escalas) é dispensada: a leitura na folha endireitada já confere o cartão.
+    if (!texto && !o.qrJaLido) {
       texto = await lerQR(cv, imagem, o.canvasQR || null);
       origem = texto ? 'foto' : null;
     }

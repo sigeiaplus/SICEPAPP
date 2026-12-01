@@ -49,9 +49,16 @@ export function calcularMoldura({ area, video, barra = null, barraLateral = fals
   }
 
   // 2) onde a moldura pode ir: acima da barra de botões e abaixo do que está no topo
+  const prop = passo === 'qr' ? 1 : PROPORCAO_CARTAO;
   let base = y1;
   if (barraLateral) {
-    if (barra && barra.left > 0) x1 = Math.min(x1, barra.left - FOLGA);
+    // Tela deitada: a moldura fica CENTRADA na tela (horizontalmente), e só encolhe para não
+    // encostar na barra da direita. Antes ela era centrada no que sobrava, ficando à esquerda.
+    const cx0 = (x0 + x1) / 2;
+    if (barra && barra.left > 0) {
+      const meia = Math.max(0, Math.min(cx0 - x0, barra.left - FOLGA - cx0));
+      x0 = cx0 - meia; x1 = cx0 + meia;
+    }
   } else if (barra && barra.top > 0) {
     base = Math.min(y1, barra.top - FOLGA);
   }
@@ -63,14 +70,22 @@ export function calcularMoldura({ area, video, barra = null, barraLateral = fals
   if (!(base > topo) || !(x1 > x0)) return null;
 
   // 3) a maior moldura com a proporção do cartão (ou quadrada, no passo do QR)
-  const prop = passo === 'qr' ? 1 : PROPORCAO_CARTAO;
   const largura = Math.min((x1 - x0) * MARGEM, (base - topo) * MARGEM * prop);
   if (!(largura > 40)) return null;
+  const altura = largura / prop;
+
+  // Tela deitada: o mais perto possível do centro vertical da tela, sem passar do que está no topo.
+  let centroY = (topo + base) / 2;
+  if (barraLateral) {
+    const ideal = (area.top + area.top + area.height) / 2;
+    const t = Math.min(Math.max(topo, ideal - altura / 2), base - altura);
+    centroY = t + altura / 2;
+  }
 
   return {
     left: Math.round((x0 + x1) / 2),
-    top: Math.round((topo + base) / 2),
+    top: Math.round(centroY),
     width: Math.round(largura),
-    height: Math.round(largura / prop),
+    height: Math.round(altura),
   };
 }

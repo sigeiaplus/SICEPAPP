@@ -39,7 +39,9 @@ export const STATUS = {
 
 export const TIPOS_DE_AVALIACAO = ['avaliacao', 'questoes', 'edicao'];
 
-const TEMPO_MAX_ITEM_MS = 45000;          // um item não pode segurar a fila para sempre
+const TEMPO_MAX_ITEM_MS = 45000;
+const TEMPO_MAX_LOTE_MS = 60000;      // um lote inteiro (3 requisições) também tem teto
+const TAMANHO_LOTE = 50;              // resultados enviados juntos          // um item não pode segurar a fila para sempre
 const RETENCAO_SINCRONIZADOS_MS = 7 * 24 * 60 * 60 * 1000;
 const NOME_TRAVA = 'sicep-fila-sync';
 const NOME_CANAL = 'sicep-fila-sync';
@@ -301,6 +303,133 @@ async function rodarFila(usuarioId, { aoSincronizar }) {
     if (TIPOS_DE_AVALIACAO.includes(i.tipo)) avaliacoesBloqueadas.add(i.avaliacao_id);
   };
 
+  /* ---- Resultado de cada item (usado pelo envio individual e pelo lote) ---- */
+
+  // O servidor confirmou: só agora o item vira "sincronizado" (se não foi descartado/alterado no meio).
+  const aplicarSucesso = async (emEnvio, linha) => {
+    const final = await banco.filaAtualizar(emEnvio.seq, (x) => {
+      if (x.status !== STATUS.SINCRONIZANDO) return null;
+      return { ...x, status: STATUS.SINCRONIZADO, erro: null, permanente: false, sincronizado_em: new Date().toISOString(), scan_ok: emEnvio.scan_ok };
+    });
+    if (final) {
+      resumo.sincronizados += 1;
+      if (aoSincronizar) { try { await aoSincronizar(final, linha); } catch (e) { console.warn('[SIGEIA AVALIAÇÕES] aoSincronizar', e); } }
+    }
+  };
+
+  // Devolve 'parar' quando a falha é de rede (não adianta seguir; a ordem se mantém).
+  const aplicarFalha = async (emEnvio, e) => {
+    // Divergência entre a edição local e a nuvem: guarda as duas versões e para este alvo.
+    if (e?.codigo === 'CONFLITO') {
+      await banco.filaAtualizar(emEnvio.seq, (x) => (x.status === STATUS.SINCRONIZANDO
+        ? {
+          ...x,
+          status: STATUS.CONFLITO,
+          erro: mensagemDoErro(e),
+          codigo_erro: 'CONFLITO',
+          permanente: true,
+          conflito: {
+            detectado_em: new Date().toISOString(),
+            servidor: e.servidor?.resumo || null,
+          },
+          scan_ok: emEnvio.scan_ok,
+        }
+        : null));
+      resumo.conflitos = (resumo.conflitos || 0) + 1;
+      marcarBloqueio(emEnvio);
+      avisarMudanca();
+      return null;
+    }
+
+    const transitoria = ehTransitoria(e);
+    resumo.falhas += 1;
+    await banco.filaAtualizar(emEnvio.seq, (x) => (x.status === STATUS.SINCRONIZANDO
+      ? { ...x, status: STATUS.ERRO, erro: mensagemDoErro(e), codigo_erro: e?.codigo || null, permanente: !transitoria, scan_ok: emEnvio.scan_ok }
+      : null));
+    console.warn('[SIGEIA AVALIAÇÕES] sincronizar item', emEnvio.tipo, emEnvio.resultado_id || emEnvio.avaliacao_id, e?.message || e);
+    if (transitoria) { resumo.parou = 'rede'; avisarMudanca(); return 'parar'; }
+    marcarBloqueio(emEnvio);
+    return null;
+  };
+
+  const enviarIndividual = async (item) => {
+    const emEnvio = await banco.filaAtualizar(item.seq, (x) => ({
+      ...x, status: STATUS.SINCRONIZANDO, tentativas: (x.tentativas || 0) + 1,
+    }));
+    if (!emEnvio) return null; // foi descartado no meio do caminho
+    avisarMudanca();
+    try {
+      const linha = await comLimite(enviarItem(emEnvio), TEMPO_MAX_ITEM_MS);
+      await aplicarSucesso(emEnvio, linha);
+    } catch (e) {
+      return aplicarFalha(emEnvio, e);
+    }
+    return null;
+  };
+
+  const enviarLoteDeResultados = async (lote) => {
+    const emEnvios = (await Promise.all(lote.map((i) => banco.filaAtualizar(i.seq, (x) => ({
+      ...x, status: STATUS.SINCRONIZANDO, tentativas: (x.tentativas || 0) + 1,
+    }))))).filter(Boolean);
+    if (!emEnvios.length) return null;
+    avisarMudanca();
+
+    let saida;
+    try {
+      saida = await comLimite(
+        nuvem.gravarResultadosEmLote(emEnvios.map((i) => ({ ...i.dados.payload, id: i.resultado_id }))),
+        TEMPO_MAX_LOTE_MS
+      );
+    } catch (e) {
+      if (ehTransitoria(e)) {
+        let parar = null;
+        for (const i of emEnvios) parar = (await aplicarFalha(i, e)) || parar;
+        return parar;
+      }
+      // Recusa definitiva do lote inteiro (uma linha ruim derruba o POST): volta ao envio um a um,
+      // que isola o item com problema. Os itens já estão "sincronizando": reenvia sem recontar tentativa.
+      for (const i of emEnvios) {
+        try {
+          const linha = await comLimite(enviarItem(i), TEMPO_MAX_ITEM_MS);
+          await aplicarSucesso(i, linha);
+        } catch (e2) {
+          if (await aplicarFalha(i, e2) === 'parar') return 'parar';
+        }
+      }
+      return null;
+    }
+
+    const bons = [];
+    let parar = null;
+    for (const i of emEnvios) {
+      const r = saida.get(i.resultado_id);
+      if (r?.linha) bons.push({ item: i, linha: r.linha });
+      else parar = (await aplicarFalha(i, r?.erro || new Error('A nuvem não confirmou este resultado.'))) || parar;
+    }
+
+    // Scans (imagem de origem) de todos os resultados do lote numa única requisição.
+    const comScan = bons.filter(({ item }) => item.dados.imagem_ref && !item.scan_ok);
+    if (comScan.length) {
+      try {
+        await comLimite(nuvem.registrarScansEmLote(comScan.map(({ item }) => ({
+          resultado_id: item.resultado_id,
+          imagem_url: item.dados.imagem_ref,
+          respostas_detectadas: item.dados.payload.respostas,
+          confianca: item.dados.confianca ?? null,
+        }))), TEMPO_MAX_ITEM_MS);
+        comScan.forEach(({ item }) => { item.scan_ok = true; });
+      } catch (e) {
+        for (const { item } of comScan) parar = (await aplicarFalha(item, e)) || parar;
+        const falhos = new Set(comScan.map(({ item }) => item.seq));
+        for (let k = bons.length - 1; k >= 0; k -= 1) if (falhos.has(bons[k].item.seq)) bons.splice(k, 1);
+      }
+    }
+
+    for (const { item, linha } of bons) await aplicarSucesso(item, linha);
+    return parar;
+  };
+
+
   for (;;) {
     if (semInternet()) { resumo.parou = 'offline'; break; }
 
@@ -320,57 +449,29 @@ async function rodarFila(usuarioId, { aoSincronizar }) {
     // Resultado de uma avaliação que a nuvem recusou: espera (sem a avaliação na nuvem ele também seria recusado).
     if ((proximo.tipo === 'resultado' || proximo.tipo === 'participacao') && avaliacoesBloqueadas.has(proximo.local?.avaliacao_id)) continue;
 
-    const emEnvio = await banco.filaAtualizar(proximo.seq, (x) => ({
-      ...x, status: STATUS.SINCRONIZANDO, tentativas: (x.tentativas || 0) + 1,
-    }));
-    if (!emEnvio) continue; // foi descartado no meio do caminho
-    avisarMudanca();
-
-    try {
-      const linha = await comLimite(enviarItem(emEnvio), TEMPO_MAX_ITEM_MS);
-
-      // O servidor confirmou. Só agora o item vira "sincronizado".
-      // Se o item foi descartado ou mudou de estado no meio do envio, não mexe nele.
-      const final = await banco.filaAtualizar(emEnvio.seq, (x) => {
-        if (x.status !== STATUS.SINCRONIZANDO) return null;
-        return { ...x, status: STATUS.SINCRONIZADO, erro: null, permanente: false, sincronizado_em: new Date().toISOString(), scan_ok: emEnvio.scan_ok };
-      });
-      if (final) {
-        resumo.sincronizados += 1;
-        if (aoSincronizar) { try { await aoSincronizar(final, linha); } catch (e) { console.warn('[SIGEIA AVALIAÇÕES] aoSincronizar', e); } }
+    // Vários resultados seguidos na fila vão juntos: poucas requisições para o lote inteiro
+    // em vez de 4-5 por aluno. Qualquer falha do lote cai no envio individual (mesma garantia de antes).
+    if (proximo.tipo === 'resultado') {
+      const lote = [proximo];
+      const idsDoLote = new Set([proximo.resultado_id]);
+      for (const i of itens) {
+        if (lote.length >= TAMANHO_LOTE) break;
+        if (i.seq <= proximo.seq || tratados.has(i.seq) || i.status === STATUS.SINCRONIZADO) continue;
+        if (i.status === STATUS.CONFLITO || (i.status === STATUS.ERRO && i.permanente)) continue;
+        if (i.tipo !== 'resultado') break; // mantém a ordem: avaliação/edição/participação não furam a fila
+        if (idsDoLote.has(i.resultado_id) || bloqueadas.has(i.chave_alvo) || avaliacoesBloqueadas.has(i.local?.avaliacao_id)) break;
+        lote.push(i);
+        idsDoLote.add(i.resultado_id);
       }
-    } catch (e) {
-      // Divergência entre a edição local e a nuvem: guarda as duas versões e para este alvo.
-      if (e?.codigo === 'CONFLITO') {
-        await banco.filaAtualizar(emEnvio.seq, (x) => (x.status === STATUS.SINCRONIZANDO
-          ? {
-            ...x,
-            status: STATUS.CONFLITO,
-            erro: mensagemDoErro(e),
-            codigo_erro: 'CONFLITO',
-            permanente: true,
-            conflito: {
-              detectado_em: new Date().toISOString(),
-              servidor: e.servidor?.resumo || null,
-            },
-            scan_ok: emEnvio.scan_ok,
-          }
-          : null));
-        resumo.conflitos = (resumo.conflitos || 0) + 1;
-        marcarBloqueio(emEnvio);
+      if (lote.length > 1) {
+        lote.forEach((i) => tratados.add(i.seq));
+        if (await enviarLoteDeResultados(lote) === 'parar') break;
         avisarMudanca();
         continue;
       }
-
-      const transitoria = ehTransitoria(e);
-      resumo.falhas += 1;
-      await banco.filaAtualizar(emEnvio.seq, (x) => (x.status === STATUS.SINCRONIZANDO
-        ? { ...x, status: STATUS.ERRO, erro: mensagemDoErro(e), codigo_erro: e?.codigo || null, permanente: !transitoria, scan_ok: emEnvio.scan_ok }
-        : null));
-      console.warn('[SIGEIA AVALIAÇÕES] sincronizar item', emEnvio.tipo, emEnvio.resultado_id || emEnvio.avaliacao_id, e?.message || e);
-      if (transitoria) { resumo.parou = 'rede'; avisarMudanca(); break; } // rede caiu: não adianta seguir; a ordem se mantém
-      marcarBloqueio(emEnvio);
     }
+
+    if (await enviarIndividual(proximo) === 'parar') break;
     avisarMudanca();
   }
 

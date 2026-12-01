@@ -88,6 +88,22 @@ export async function resolverProfessor(usuario) {
   return null;
 }
 
+/**
+ * CPF do professor para EXIBIÇÃO: busca na hora, mascara e descarta o número completo.
+ * (O app nunca guarda CPF no aparelho.) Devolve `***.456.789-**` ou null se indisponível.
+ */
+export async function cpfMascarado(professorId) {
+  if (!professorId) return null;
+  try {
+    const linhas = await api(`professores?id=eq.${encodeURIComponent(professorId)}&select=cpf&limit=1`) || [];
+    const d = String(linhas[0]?.cpf || '').replace(/\D/g, '');
+    if (d.length !== 11) return null;
+    return `***.${d.slice(3, 6)}.${d.slice(6, 9)}-**`;
+  } catch (e) {
+    return null;
+  }
+}
+
 /* ---------------- Sessão do SIGEIA+/SIDED+ ---------------- */
 
 export function sessaoRemota() {
@@ -187,6 +203,7 @@ export async function detectarRecursos() {
     prazo: false, faixas: false, anulada: false, situacao: false, status: false,
     turma_disciplina: false, revisado: false, enviado: false, trimestre: false,
     habilidade_bncc: false, habilidades: false, participacao: false,
+    atualizado: false,
   };
 
   const teste = async (path, chave) => {
@@ -213,6 +230,8 @@ export async function detectarRecursos() {
     teste('habilidades_planejamento?select=codigo', 'habilidades'),
     // Controle de presença/ausência/pendência: só liga quando a tabela existe no banco.
     teste('sicep_participacao?select=id,situacao,atualizado_em,enviado_sided_em', 'participacao'),
+    // Consulta só do que mudou: liga quando sicep_resultados tem atualizado_em (sicep-sync-tempo-real.sql).
+    teste('sicep_resultados?select=atualizado_em', 'atualizado'),
   ]);
 
   return recursos;
@@ -835,14 +854,28 @@ export async function carregarResultados(usuarioId) {
   return linhas;
 }
 
+/** Resultados alterados desde `desde` (uma só requisição; exige a coluna atualizado_em). */
+export async function carregarResultadosAlterados(avaliacaoIds, desde) {
+  if (!avaliacaoIds.length) return [];
+  return await api(
+    `sicep_resultados?avaliacao_id=in.(${avaliacaoIds.join(',')})&atualizado_em=gte.${encodeURIComponent(desde)}`
+    + '&select=*&order=atualizado_em.asc'
+  ) || [];
+}
+
+/** Endereço e chave para o canal de tempo real. */
+export function dadosDoTempoReal() {
+  return { url: CONFIG.supabaseUrl, apikey: CONFIG.supabaseAnonKey };
+}
+
 /* ---------------- Participação (presente / ausente / pendente) ---------------- */
 
 /** Participações das avaliações do professor. Falta de linha = PENDENTE. */
-export async function carregarParticipacoes(usuarioId) {
-  const avs = await api(`sicep_avaliacoes?professor_id=eq.${usuarioId}&select=id`) || [];
-  if (!avs.length) return [];
-  const ids = avs.map((a) => a.id).join(',');
-  return await api(`sicep_participacao?avaliacao_id=in.(${ids})&select=*`) || [];
+export async function carregarParticipacoes(usuarioId, avaliacaoIds = null) {
+  // Com os ids já conhecidos, pula a consulta da lista de avaliações (1 requisição em vez de 2).
+  const lista = avaliacaoIds || (await api(`sicep_avaliacoes?professor_id=eq.${usuarioId}&select=id`) || []).map((a) => a.id);
+  if (!lista.length) return [];
+  return await api(`sicep_participacao?avaliacao_id=in.(${lista.join(',')})&select=*`) || [];
 }
 
 /**
@@ -942,6 +975,87 @@ export async function gravarResultadoIdempotente(registro) {
   }) || [];
   // PATCH sem linha de volta = a linha sumiu entre a leitura e a gravação: recria com o mesmo id.
   return atual || salvarResultado(registro);
+}
+
+/**
+ * Grava VÁRIOS resultados da fila com poucas requisições (Etapa de otimização do envio):
+ *  1 GET dos ids que já existem + 1 GET de possíveis duplicados (mesmo aluno/avaliação, outro id)
+ *  + 1 POST em massa dos novos. Mesmas garantias de gravarResultadoIdempotente:
+ *  repetir não duplica, nunca toca em enviado_sided_em, e outro id para o mesmo aluno/avaliação/turma
+ *  vira RESULTADO_DUPLICADO só para aquele item.
+ * Devolve Map(id -> { linha } | { erro }). Falha de rede/servidor do lote inteiro lança.
+ */
+export async function gravarResultadosEmLote(registros) {
+  const saida = new Map();
+  if (!registros.length) return saida;
+
+  const existentes = new Map(
+    (await api(`sicep_resultados?id=in.(${registros.map((r) => r.id).join(',')})&select=*`) || []).map((l) => [l.id, l])
+  );
+
+  const novos = [];
+  const paraAtualizar = [];
+  registros.forEach((reg) => {
+    const porId = existentes.get(reg.id);
+    if (!porId) { novos.push(reg); return; }
+    const { id, ...corpo } = reg;
+    const mudou = Object.keys(corpo).some((k) => JSON.stringify(porId[k] ?? null) !== JSON.stringify(corpo[k] ?? null));
+    if (mudou) paraAtualizar.push(reg); else saida.set(id, { linha: porId });
+  });
+
+  // Releituras (linha já existe e mudou): caminho individual, é o caso raro.
+  await Promise.all(paraAtualizar.map(async (reg) => {
+    try { saida.set(reg.id, { linha: await gravarResultadoIdempotente(reg) }); } catch (e) { saida.set(reg.id, { erro: e }); }
+  }));
+
+  if (novos.length) {
+    const avs = [...new Set(novos.map((r) => r.avaliacao_id))].join(',');
+    const alunos = [...new Set(novos.map((r) => r.aluno_id))].join(',');
+    const outros = await api(
+      `sicep_resultados?avaliacao_id=in.(${avs})&aluno_id=in.(${alunos})&select=id,avaliacao_id,aluno_id,turma_id`
+    ) || [];
+
+    const inserir = [];
+    novos.forEach((reg) => {
+      const dup = outros.find((o) => o.id !== reg.id && o.avaliacao_id === reg.avaliacao_id
+        && o.aluno_id === reg.aluno_id && (!reg.turma_id || o.turma_id === reg.turma_id));
+      if (dup) {
+        const e = new Error('Já existe um resultado deste aluno nesta avaliação.');
+        e.codigo = 'RESULTADO_DUPLICADO';
+        e.existente = dup;
+        saida.set(reg.id, { erro: e });
+      } else inserir.push(reg);
+    });
+
+    if (inserir.length) {
+      let criadas;
+      try {
+        criadas = await inserirIdempotente('sicep_resultados', inserir);
+      } catch (e) {
+        // Corrida com outro aparelho no meio do lote: resolve um a um (cada um com seu erro).
+        if (!conflitoDeUnicidade(e)) throw e;
+        await Promise.all(inserir.map(async (reg) => {
+          try { saida.set(reg.id, { linha: await salvarResultado(reg) }); } catch (e2) { saida.set(reg.id, { erro: e2 }); }
+        }));
+        return saida;
+      }
+      const achar = (reg) => criadas.find((l) => l.id === reg.id)
+        || criadas.find((l) => l.aluno_id === reg.aluno_id && l.avaliacao_id === reg.avaliacao_id && l.turma_id === reg.turma_id);
+      await Promise.all(inserir.map(async (reg) => {
+        const linha = achar(reg);
+        if (linha) { saida.set(reg.id, { linha }); return; }
+        // ignore-duplicates: outro aparelho gravou o mesmo id entre as duas leituras.
+        try { saida.set(reg.id, { linha: await gravarResultadoIdempotente(reg) }); } catch (e) { saida.set(reg.id, { erro: e }); }
+      }));
+    }
+  }
+  return saida;
+}
+
+/** Vários scans numa só requisição. */
+export async function registrarScansEmLote(scans) {
+  if (!scans.length) return null;
+  return api('sicep_ocr_scans', { method: 'POST', body: JSON.stringify(scans) });
 }
 
 export async function registrarScan({ resultado_id, imagem_url, respostas_detectadas, confianca }) {

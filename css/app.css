@@ -180,18 +180,27 @@ img { max-width: 100%; display: block; }
   padding-bottom: env(safe-area-inset-bottom);
 }
 .bottomnav .nav-link {
+  position: relative;
   flex: 1 1 0; min-width: 0;
-  flex-direction: column; gap: 3px;
-  padding: 8px 2px 7px;
-  font-size: 10.5px; font-weight: 600;
+  flex-direction: column; gap: 0;
+  padding: 13px 2px 12px;
   justify-content: center;
   border-radius: 0;
   max-width: 128px; margin: 0 auto;
 }
+/* Só o símbolo: com 7 abas os rótulos se encostavam e se sobrepunham em
+   telas estreitas. O texto continua no documento (apenas escondido
+   visualmente), para o link não ficar sem nome no leitor de tela. */
+.bottomnav .nav-link span {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.bottomnav .nav-link svg { width: 23px; height: 23px; }
 .bottomnav .nav-link.active { color: var(--y-700); }
 .bottomnav .nav-link.active svg { color: var(--y-600); }
 .bottomnav .nav-link.active::before {
-  content: ""; position: absolute; top: 0; width: 18px; height: 3px;
+  content: ""; position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 26px; height: 3px;
   border-radius: 0 0 3px 3px; background: var(--y-500);
 }
 
@@ -240,10 +249,10 @@ img { max-width: 100%; display: block; }
   color: var(--ink);
   font: inherit; font-weight: 650; font-size: 14.5px;
   text-decoration: none; cursor: pointer;
-  transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease, transform .12s ease;
+  transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
   -webkit-tap-highlight-color: transparent;
 }
-.btn:active { transform: scale(.97); }
+.btn:active { transform: translateY(.5px); }
 .btn:focus-visible { outline: 3px solid var(--y-300); outline-offset: 1px; }
 .btn[disabled] { opacity: .5; cursor: not-allowed; }
 
@@ -360,17 +369,21 @@ img { max-width: 100%; display: block; }
 .chip.on { background: var(--y-500); border-color: var(--y-500); color: var(--y-ink); }
 
 /* Status de sincronização */
+/* Bolinha de status da sincronização: verde (online), cinza (offline), amarelo (enviando). */
 .sync {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 10px; border-radius: 999px;
-  background: var(--ok-bg); border: 1px solid var(--ok-line);
-  color: var(--ok); font-size: 11.5px; font-weight: 650;
-  white-space: nowrap;
+  display: inline-block; flex: none;
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-bg);
+  transition: background-color .3s ease, box-shadow .3s ease, transform .2s ease;
+  cursor: pointer;
 }
-.sync .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.sync.pendente { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn); }
-.sync.offline  { background: #F1F2F5; border-color: var(--line-strong); color: var(--ink-2); }
-.sync[data-sync-painel] { cursor: pointer; }
+.sync:hover { transform: scale(1.15); }
+.sync:focus-visible { outline: 2px solid var(--y-600); outline-offset: 3px; }
+.sync.pendente { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-bg); animation: sync-pulsa 1.4s ease-in-out infinite; }
+.sync.offline  { background: #9AA0AD; box-shadow: 0 0 0 3px #F1F2F5; }
+@keyframes sync-pulsa { 50% { transform: scale(1.25); } }
+@media (prefers-reduced-motion: reduce) { .sync, .sync.pendente { animation: none; transition: none; } }
 
 /* ---------------- Listas ---------------- */
 
@@ -707,41 +720,4 @@ img { max-width: 100%; display: block; }
 /* Botão de atalho não ocupa a largura toda no PC */
 @media (min-width: 1024px) {
   .btn-nova { width: auto; align-self: flex-start; padding-inline: 24px; }
-}
-
-
-/* ---------------- Movimento (fluidez do fluxo) ----------------
-   Só opacity/transform: nada disso força layout, então não pesa no celular.
-   A entrada da tela roda a cada troca de rota (o shell é remontado pelo roteador). */
-
-/* Só opacity: um `transform` aqui vira o contêiner dos filhos e prende o overlay da câmera
-   (position: fixed) dentro da página — era o que tirava a leitura da tela cheia. */
-.page > * { animation: entra-tela .26s ease both; }
-.page > *:nth-child(2) { animation-delay: .04s; }
-.page > *:nth-child(3) { animation-delay: .08s; }
-.page > *:nth-child(4) { animation-delay: .11s; }
-.page > *:nth-child(n+5) { animation-delay: .13s; }
-@keyframes entra-tela {
-  from { opacity: 0; }
-}
-
-/* Chip da fila: o ponto respira enquanto há algo para enviar. */
-.sync { transition: background-color .2s ease, border-color .2s ease, color .2s ease; }
-.sync.pendente .dot { animation: ponto-pulsa 1.3s ease-in-out infinite; }
-@keyframes ponto-pulsa {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(.55); opacity: .45; }
-}
-
-/* Barra de desempenho cresce ao aparecer (o width final continua vindo do HTML). */
-.perf > span { animation: perf-entra .5s cubic-bezier(.2, .7, .3, 1) both; }
-@keyframes perf-entra {
-  from { width: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .page > *,
-  .perf > span,
-  .sync.pendente .dot { animation: none !important; }
-  .btn:active { transform: none; }
 }

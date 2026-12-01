@@ -88,7 +88,6 @@ const PATHS = {
   school: '<path d="M3 9.5 12 4l9 5.5"/><path d="M5 10.5V20h14V10.5"/><path d="M10 20v-5h4v5"/>',
   refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/><path d="M20.5 4v4.6h-4.6"/>',
   torch: '<path d="M9 3h6v4l-1 2v3H10V9L9 7V3Z"/><path d="M10 12h4v3.5l-2 5.5-2-5.5V12Z"/>',
-  girar: '<path d="M20 12a8 8 0 1 1-3.6-6.7"/><path d="M16.8 2.7l1.3 4.9-4.9 1.2"/>',
   users: '<circle cx="9" cy="8" r="3.2"/><path d="M2.5 20c1-3.2 3.5-4.7 6.5-4.7s5.5 1.5 6.5 4.7"/><path d="M16 5.4a3.2 3.2 0 0 1 0 5.2M17.5 15.6c2 .6 3.3 2 4 4.4"/>',
   doc: '<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8l-5-5Z"/><path d="M14 3v5h5"/>',
   logout: '<path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/>',
@@ -97,6 +96,7 @@ const PATHS = {
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   download: '<path d="M12 4v11"/><path d="M8 11.5 12 15.5l4-4"/><path d="M4.5 19.5h15"/>',
   target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/>',
 };
 
 export function icon(nome, tamanho = 20) {
@@ -107,10 +107,10 @@ export function icon(nome, tamanho = 20) {
 /* ---------------- Componentes reutilizáveis ---------------- */
 
 export function syncChip(estado) {
-  // Abre o painel da fila de sincronização (clique tratado em app.js).
-  return `<span class="sync ${estado.classe}" title="Sincronização na nuvem — toque para ver os envios" role="button" tabindex="0" data-sync-painel>
-    <span class="dot"></span>${esc(estado.texto)}
-  </span>`;
+  // Bolinha de status: verde = online, cinza = offline, amarelo = sincronizando/enviando.
+  // Toque abre o painel da fila de sincronização (clique tratado em app.js).
+  const cor = estado.classe === 'offline' ? 'offline' : (estado.classe === 'pendente' ? 'pendente' : 'online');
+  return `<span class="sync ${cor}" title="${esc(estado.texto)}" aria-label="Sincronização: ${esc(estado.texto)}" role="button" tabindex="0" data-sync-painel></span>`;
 }
 
 /** Situação de envio à nuvem de um resultado salvo neste aparelho (vazio quando já está na nuvem). */

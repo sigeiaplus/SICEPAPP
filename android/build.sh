@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Constrói o APK do SICEP+ sem Gradle: aapt2 + javac + d8 + zipalign + apksigner.
+# Constrói o APK do SIGEIA Avaliações sem Gradle: aapt2 + javac + d8 + zipalign + apksigner.
 # Uso: bash android/build.sh
 set -euo pipefail
 
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 ANDROID="$RAIZ/android"
-SAIDA="$RAIZ/SIGEIA-Avaliacoes-v2.1.apk"
+SAIDA="$RAIZ/SIGEIA-Avaliacoes-v2.5.apk"
 
 SDK="${LOCALAPPDATA:-$HOME/AppData/Local}/Android/Sdk"
 SDK="$(cygpath -u "$SDK" 2>/dev/null || echo "$SDK")"
@@ -49,16 +49,16 @@ echo "== 4/7 aapt2 link"
   --java "$CONSTRUIR/gen" \
   --min-sdk-version 24 \
   --target-sdk-version 34 \
-  --version-code 12 \
-  --version-name 2.1 \
+  --version-code 16 \
+  --version-name 2.5 \
   "$CONSTRUIR/res.zip"
 
 echo "== 5/7 javac + d8"
 "$JBR/javac.exe" -nowarn -source 11 -target 11 \
   -classpath "$PLATAFORMA" \
   -d "$CONSTRUIR/classes" \
-  "$ANDROID/java/com/sicep/plus/MainActivity.java" \
-  "$CONSTRUIR/gen/com/sicep/plus/R.java"
+  "$ANDROID/java/com/sigeia/avaliacoes/MainActivity.java" \
+  "$CONSTRUIR/gen/com/sigeia/avaliacoes/R.java"
 
 D8="$BT/d8"
 [ -f "$D8" ] || D8="$BT/d8.bat"
@@ -77,17 +77,17 @@ PY
 "$BT/zipalign.exe" -f -p 4 "$CONSTRUIR/base.apk" "$CONSTRUIR/aligned.apk"
 
 echo "== 7/7 assinando"
-CHAVE="$ANDROID/sicep-release.jks"
+CHAVE="$ANDROID/sigeia_avaliacoes.jks"
 if [ ! -f "$CHAVE" ]; then
-  "$JBR/keytool.exe" -genkeypair -v -keystore "$CHAVE" -storetype JKS \
-    -alias sicep -keyalg RSA -keysize 2048 -validity 10950 \
-    -storepass sicep123 -keypass sicep123 \
-    -dname "CN=SICEP Plus, OU=SICEP, O=SICEP, L=Brasil, ST=BR, C=BR"
+  "$JBR/keytool.exe" -genkeypair -v -keystore "$CHAVE" -storetype PKCS12 \
+    -alias sigeiavaliacoes -keyalg RSA -keysize 2048 -validity 10950 \
+    -storepass 'Hjn905025*' -keypass 'Hjn905025*' \
+    -dname "CN=Henrique, OU=Finalizado, O=SIGEIA, L=Belo Horizonte, ST=MG, C=BR"
 fi
 
 "$BT/apksigner.bat" sign \
-  --ks "$CHAVE" --ks-key-alias sicep \
-  --ks-pass pass:sicep123 --key-pass pass:sicep123 \
+  --ks "$CHAVE" --ks-key-alias sigeiavaliacoes \
+  --ks-pass "pass:Hjn905025*" --key-pass "pass:Hjn905025*" \
   --min-sdk-version 24 \
   --out "$SAIDA" "$CONSTRUIR/aligned.apk"
 

@@ -14,6 +14,7 @@ import * as nuvem from './nuvem.js';
 import * as offline from './offline/db.js';
 import * as filaSync from './offline/fila.js';
 import { configurado, CONFIG } from './config.js';
+import { iniciarTempoReal } from './realtime.js';
 
 export const ALTERNATIVAS = ['A', 'B', 'C', 'D', 'E'];
 export const MAX_QUESTOES = 50;
@@ -81,11 +82,6 @@ export const VALIDADE_SESSAO_MS = 14 * 24 * 60 * 60 * 1000;
 const LIMITE_NUVEM_MS = 20000;
 // Ao salvar um resultado, espera a nuvem no máximo isto; depois segue (o envio continua em segundo plano).
 const ESPERA_MAX_SALVAR_MS = 15000;
-// Na correção de cartões a tela NÃO espera a nuvem: só este instante, para o caso de a nuvem
-// responder rápido (confirmado) ou recusar na hora (resultado duplicado). Passando disso, o
-// resultado já está salvo no aparelho e o envio segue em segundo plano — o professor vai para
-// o próximo aluno sem ficar parado esperando rede.
-const ESPERA_CURTA_SALVAR_MS = 1200;
 
 function comLimite(promessa, ms) {
   let t;
@@ -222,6 +218,9 @@ export async function iniciar() {
       recursos = { ...novosRecursos, habilidades: !falhaHabilidades || habilidades.length > 0 };
       erroHabilidadesMsg = falhaHabilidades ? falhaHabilidades.message : null;
       db = montar(ctx, avs, ress, habilidades, parts);
+      // Carga completa: a próxima consulta de atualização parte daqui.
+      cursorResultados = maiorData(ress, null);
+      incrementaisDesdeCompleta = 0;
       estado = 'pronto';
       erro = null;
       origem = 'nuvem';
@@ -296,8 +295,14 @@ async function gravarCacheLocal() {
 }
 
 // Chamado depois de gravações bem-sucedidas na nuvem, para a cópia local não ficar velha.
+let temporizadorCache = null;
 function atualizarCacheLocal() {
-  gravarCacheLocal().catch(() => { /* cópia local é auxiliar */ });
+  // Uma rajada de confirmações do servidor gera UMA gravação do retrato local, não uma por item.
+  clearTimeout(temporizadorCache);
+  temporizadorCache = setTimeout(() => {
+    temporizadorCache = null;
+    gravarCacheLocal().catch(() => { /* cópia local é auxiliar */ });
+  }, 300);
 }
 
 export async function recarregar() {
@@ -1002,7 +1007,7 @@ export async function salvarResultado({
 
   const existente = resultadoDoAluno(av.id, alunoId, apl.turma_id);
   // Releitura explícita (vinda de Resultados) pode substituir uma nota confirmada;
-  // a nova leitura volta para revisão e só é reenviada depois da sua confirmação.
+  // a nova leitura é conferida e confirmada na própria tela de leitura.
   if (existente && existente.status === 'confirmado' && !substituir) {
     return { ok: false, erro: 'Já existe resultado confirmado para este aluno nesta avaliação.' };
   }
@@ -1105,9 +1110,8 @@ export async function salvarResultado({
   aplicarNaMemoria({ ...local, sync: 'pendente' });
   await atualizarEstadoDaFila();
 
-  // 3) Tenta enviar agora (sem internet, não faz nada) e espera só um instante: rede boa devolve
-  // o resultado já confirmado; rede lenta não segura a tela. O envio continua em segundo plano.
-  await esperarNoMaximo(sincronizarFila(), ESPERA_CURTA_SALVAR_MS);
+  // 3) Tenta enviar agora (sem internet, não faz nada). Não deixa a tela esperando uma rede lenta.
+  await esperarNoMaximo(sincronizarFila(), ESPERA_MAX_SALVAR_MS);
   const atual = (await filaSync.listar(usuarioId)).find((i) => i.seq === item.seq);
 
   if (atual?.status === 'sincronizado') {
@@ -1145,33 +1149,6 @@ export async function registrarSituacao({ avaliacao: av, aplicacao: apl, alunoId
 
 const MSG_AGUARDANDO_ENVIO = 'Este resultado ainda não chegou à nuvem (aguardando sincronização). Espere o envio terminar para continuar.';
 const aguardandoEnvio = (r) => Boolean(r?.sync) && r.sync !== 'sincronizado';
-
-export async function confirmarResultado(id) {
-  const r = db.resultados.find((x) => x.id === id);
-  if (!r) return { ok: false, erro: 'Resultado não encontrado.' };
-  if (aguardandoEnvio(r)) return { ok: false, erro: MSG_AGUARDANDO_ENVIO };
-
-  if (!recursos.status && !recursos.situacao) {
-    return { ok: false, erro: 'A coluna de status de revisão ainda não existe em sicep_resultados; nada foi alterado.' };
-  }
-
-  const agora = new Date().toISOString();
-  const patch = { status: 'confirmado' };
-  if (recursos.revisado) patch.revisado_em = agora;
-
-  try {
-    await nuvem.api(`sicep_resultados?id=eq.${r.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-  } catch (e) {
-    return { ok: false, erro: 'Falha ao confirmar: ' + e.message };
-  }
-  r.status = 'confirmado';
-  if (recursos.revisado) r.revisado_em = agora;
-  atualizarCacheLocal();
-  return { ok: true };
-}
 
 /**
  * Exclui somente o resultado do SIGEIA AVALIAÇÕES. A nota já enviada ao SIDED+ não é
@@ -1237,7 +1214,7 @@ export async function definirTrimestre(avaliacaoId, trimestre) {
   return { ok: true };
 }
 
-/** Resultados prontos para envio: revisados, confirmados, com nota e AINDA NÃO enviados. */
+/** Resultados prontos para envio: confirmados na leitura, com nota e AINDA NÃO enviados. */
 export function pendentesDeEnvio(avaliacaoId, turmaId) {
   const idsAlunos = new Set(db.alunos.filter((a) => a.turma_id === turmaId).map((a) => a.id));
   return resultadosDaAvaliacao(avaliacaoId, turmaId)
@@ -1250,7 +1227,7 @@ export function jaEnviados(avaliacaoId, turmaId) {
 }
 
 /**
- * Envia ao SIDED+ as notas revisadas e ainda não enviadas de uma avaliação em uma turma.
+ * Envia ao SIDED+ as notas confirmadas e ainda não enviadas de uma avaliação em uma turma.
  * O trimestre vem da própria avaliação (definido na criação). `resultadoIds` restringe o envio
  * (usado para tentar de novo só o que falhou).
  *
@@ -1273,7 +1250,7 @@ export async function enviarAoSided(avaliacaoId, turmaId, resultadoIds = null) {
 
   const pedidos = resultadoIds ? new Set(resultadoIds) : null;
   const lista = pendentesDeEnvio(av.id, turmaId).filter((r) => !pedidos || pedidos.has(r.id));
-  if (!lista.length) return { ok: false, erro: 'Nenhuma nota revisada, confirmada e ainda não enviada.' };
+  if (!lista.length) return { ok: false, erro: 'Nenhuma nota confirmada e ainda não enviada.' };
 
   const base = () => ({
     avaliacaoSicep: { ...av, sided_avaliacao_id: av.sided_avaliacao_id || apl.sided_avaliacao_id },
@@ -1475,7 +1452,7 @@ export async function definirParticipacao({ avaliacao: av, aplicacao: apl, aluno
 
   aplicarNaMemoria({ ...local, sync: 'pendente' });
   await atualizarEstadoDaFila();
-  await esperarNoMaximo(sincronizarFila(), ESPERA_CURTA_SALVAR_MS);
+  await esperarNoMaximo(sincronizarFila(), ESPERA_MAX_SALVAR_MS);
   const atualItem = (await filaSync.listar(usuarioId)).find((i) => i.seq === item.seq);
 
   if (atualItem?.status === 'erro' && atualItem.permanente) {
@@ -1809,11 +1786,54 @@ function agendarNovaTentativa(r) {
   }
 }
 
+/* ---------------- Modo de envio (Configurações) ----------------
+   Puxar dados da nuvem é sempre automático. O que o usuário escolhe é QUANDO enviar:
+   - manual: só ao tocar em "Sincronizar agora" (padrão);
+   - segundo_plano: sozinho, mas só quando o app não está na tela (minimizado ou em outra aba);
+   - primeiro_plano: sozinho, com o app aberto (ao abrir, ao salvar, ao voltar a internet).
+   A escolha vale para este aparelho. Gravar no aparelho (fila) nunca depende do modo. */
+
+export const MODOS_ENVIO = ['segundo_plano', 'manual', 'primeiro_plano'];
+const CHAVE_MODO_ENVIO = 'sicep.modo-envio';
+let modoEnvio = 'manual';
+try {
+  const salvo = localStorage.getItem(CHAVE_MODO_ENVIO);
+  if (MODOS_ENVIO.includes(salvo)) modoEnvio = salvo;
+} catch (e) { /* sem armazenamento: fica no padrão (manual) */ }
+
+export function modoDeEnvio() { return modoEnvio; }
+
+export function definirModoDeEnvio(modo) {
+  if (!MODOS_ENVIO.includes(modo)) return modoEnvio;
+  modoEnvio = modo;
+  try { localStorage.setItem(CHAVE_MODO_ENVIO, modo); } catch (e) { /* ignora */ }
+  notificarFila();
+  if (modo === 'primeiro_plano') sincronizarFila();
+  return modoEnvio;
+}
+
+function envioAutomaticoPermitido() {
+  if (modoEnvio === 'primeiro_plano') return true;
+  if (modoEnvio === 'segundo_plano') return typeof document !== 'undefined' && document.hidden;
+  return false;
+}
+
 /**
- * Envia a fila ao Supabase (uma sincronização por vez, na ordem). Sem internet não faz nada.
- * Chamada ao abrir o app, no evento `online`, ao salvar um resultado e pelo botão "Tentar agora".
+ * Envio AUTOMÁTICO da fila: respeita o modo escolhido (no manual nunca envia sozinho).
+ * Chamada ao abrir o app, no evento `online`, ao salvar e nas novas tentativas.
  */
 export async function sincronizarFila() {
+  if (!envioAutomaticoPermitido()) return null;
+  return executarSincronizacao();
+}
+
+/** Envio pedido pelo usuário (botão "Sincronizar agora"): ignora o modo. */
+export function sincronizarAgora() { return tentarSincronizarAgora(); }
+
+/**
+ * Envia a fila ao Supabase (uma sincronização por vez, na ordem). Sem internet não faz nada.
+ */
+async function executarSincronizacao() {
   const uid = db.sessao?.usuario_id;
   if (uid == null || estado !== 'pronto') return null;
   sincronizando = true;
@@ -1835,9 +1855,10 @@ export async function tentarSincronizarAgora() {
   if (uid == null) return null;
   await filaSync.liberarParaNovaTentativa(uid);
   await atualizarEstadoDaFila();
-  let r = await sincronizarFila();
+  let r = await executarSincronizacao();
   // Se já havia uma sincronização em curso, ela pode ter terminado antes de ver os itens liberados.
-  if (r && (await filaSync.contar(uid)).pendente) r = await sincronizarFila();
+  if (r && (await filaSync.contar(uid)).pendente) r = await executarSincronizacao();
+  await puxarAtualizacoes();
   return r;
 }
 
@@ -1847,11 +1868,143 @@ let sincronizacaoAtiva = false;
 export function ativarSincronizacao() {
   if (!sincronizacaoAtiva && typeof window !== 'undefined') {
     sincronizacaoAtiva = true;
-    window.addEventListener('online', () => { falhasSeguidas = 0; notificarFila(); sincronizarFila(); });
+    window.addEventListener('online', () => { falhasSeguidas = 0; notificarFila(); sincronizarFila(); puxarAtualizacoes(); });
+    // Atualização entre aparelhos: ao voltar para o app e a cada 30 s com o app na tela.
+    window.addEventListener('focus', () => { puxarAtualizacoes(); });
+    setInterval(() => { if (!document.hidden) puxarAtualizacoes(); }, INTERVALO_PUXAR_MS);
     window.addEventListener('offline', () => notificarFila());
+    // Modo "segundo plano": ao sair da tela (minimizar, trocar de app ou de aba) envia o que ficou na fila.
+    document.addEventListener('visibilitychange', () => { if (document.hidden) sincronizarFila(); else puxarAtualizacoes(); });
     filaSync.aoMudar(() => { atualizarEstadoDaFila(); }); // mudanças feitas por outra aba
+    ligarTempoReal();
   }
   return sincronizarFila();
+}
+
+/* ---------------- Atualização vinda dos outros aparelhos ---------------- */
+
+const INTERVALO_PUXAR_MS = 30000;
+const COMPLETA_A_CADA = 6;     // a cada 6 consultas incrementais faz uma completa (pega exclusões)
+let puxando = null;
+let cursorResultados = null;   // maior atualizado_em já visto na nuvem (relógio do servidor)
+let incrementaisDesdeCompleta = 0;
+const maiorData = (linhas, atual) => linhas.reduce((m, l) => (l.atualizado_em && (!m || l.atualizado_em > m) ? l.atualizado_em : m), atual);
+
+/**
+ * Traz da nuvem os resultados e participações alterados em OUTROS aparelhos, sem recarregar o app
+ * (2-3 requisições, em vez das ~16 do carregamento completo). Regras de conflito:
+ *  - o que ainda está na fila deste aparelho (pendente/enviando/erro/conflito) NUNCA é sobrescrito;
+ *  - participação: vale a de `atualizado_em` mais novo;
+ *  - resultado removido em outro aparelho some daqui, exceto o que nasceu/foi gravado neste aparelho
+ *    durante a consulta.
+ * Devolve { rodou, mudou }.
+ */
+export function puxarAtualizacoes() {
+  if (puxando) return puxando;
+  puxando = (async () => {
+    const uid = db.sessao?.usuario_id;
+    if (uid == null || estado !== 'pronto' || origem !== 'nuvem') return { rodou: false, mudou: false };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { rodou: false, mudou: false };
+
+    const idsAntes = new Set(db.resultados.map((r) => r.id));
+    // Incremental: 1 requisição por tabela, só o que mudou. Completa de vez em quando (exclusões)
+    // e sempre que ainda não há ponto de partida ou a coluna atualizado_em não existe.
+    const incremental = recursos.atualizado && cursorResultados && incrementaisDesdeCompleta < COMPLETA_A_CADA;
+    const idsAv = db.avaliacoes.filter((a) => !a.sync || a.sync === 'sincronizado').map((a) => a.id);
+    let ress; let parts;
+    try {
+      [ress, parts] = await comLimite(Promise.all([
+        incremental ? nuvem.carregarResultadosAlterados(idsAv, cursorResultados) : nuvem.carregarResultados(uid),
+        // Participação sempre completa (tabela pequena): o atualizado_em dela vem do aparelho
+        // (pode ser antigo se foi marcada offline), então não serve de ponto de partida.
+        !recursos.participacao ? Promise.resolve(null) : nuvem.carregarParticipacoes(uid, idsAv),
+      ]), LIMITE_NUVEM_MS);
+    } catch (e) {
+      console.warn('[SIGEIA AVALIAÇÕES] puxar atualizações:', e?.message || e);
+      return { rodou: false, mudou: false };
+    }
+
+    const ctx = {
+      sessao: { usuario_id: db.sessao.usuario_id, professor_id: db.sessao.professor_id, nome: db.sessao.nome, role: db.sessao.perfil, escola_id: db.sessao.escola_id },
+      escolaNome: db.sessao.escola,
+      turmas: db.turmas, disciplinas: db.disciplinas, professores: db.professores,
+      turma_disciplinas: db.turma_disciplinas, alunos: db.alunos,
+    };
+    const remoto = montar(ctx, db.avaliacoes, ress, db.habilidades, parts || []);
+    const aberto = (x) => Boolean(x.sync) && x.sync !== 'sincronizado';
+    let mudou = false;
+
+    const remotosPorId = new Map(remoto.resultados.map((r) => [r.id, r]));
+    if (!incremental) { // só a consulta completa enxerga exclusões feitas em outro aparelho
+      const antes = db.resultados.length;
+      db.resultados = db.resultados.filter((l) => remotosPorId.has(l.id) || aberto(l) || l.sync || !idsAntes.has(l.id));
+      if (db.resultados.length !== antes) mudou = true;
+    }
+
+    const CAMPOS = ['nota', 'status', 'situacao', 'percentual', 'enviado_em', 'revisado_em', 'respostas', 'turma_id'];
+    remoto.resultados.forEach((r) => {
+      const l = db.resultados.find((x) => x.id === r.id);
+      if (!l) { db.resultados.unshift(r); mudou = true; return; }
+      if (aberto(l)) return;
+      if (CAMPOS.some((k) => JSON.stringify(l[k] ?? null) !== JSON.stringify(r[k] ?? null))) { Object.assign(l, r); mudou = true; }
+    });
+
+    if (parts) {
+      remoto.participacoes.forEach((p) => {
+        const l = db.participacoes.find((x) => chaveParticipacao(x) === chaveParticipacao(p));
+        if (!l) { db.participacoes.push(p); mudou = true; return; }
+        if (aberto(l)) return;
+        if ((p.atualizado_em || '') > (l.atualizado_em || '') || (p.enviado_em || null) !== (l.enviado_em || null)) {
+          Object.assign(l, p); mudou = true;
+        }
+      });
+    }
+
+    cursorResultados = maiorData(ress, cursorResultados);
+    incrementaisDesdeCompleta = incremental ? incrementaisDesdeCompleta + 1 : 0;
+
+    if (mudou) { atualizarCacheLocal(); notificarFila(); }
+    return { rodou: true, mudou, incremental: Boolean(incremental) };
+  })().finally(() => { puxando = null; });
+  return puxando;
+}
+
+/* ---------------- Tempo real ---------------- */
+
+let canalTempoReal = null;
+let situacaoTempoReal = 'desligado';
+let temporizadorEvento = null;
+export function estadoDoTempoReal() { return situacaoTempoReal; }
+
+/** O canal só avisa; o dado vem da consulta incremental (que respeita pendências e conflitos). */
+function aoEventoRemoto(ev) {
+  if (estado !== 'pronto') return;
+  if (ev.tabela === 'sicep_resultados' && ev.tipo === 'DELETE') {
+    const i = db.resultados.findIndex((r) => r.id === ev.id);
+    if (i >= 0 && !(db.resultados[i].sync && db.resultados[i].sync !== 'sincronizado')) {
+      db.resultados.splice(i, 1);
+      atualizarCacheLocal();
+      notificarFila();
+    }
+    return;
+  }
+  const av = ev.linha?.avaliacao_id;
+  if (av && !db.avaliacoes.some((a) => a.id === av)) return; // de outro professor
+  clearTimeout(temporizadorEvento);
+  temporizadorEvento = setTimeout(() => {
+    // Se já há uma consulta em curso, ela pode ter começado antes deste evento: refaz depois dela.
+    (puxando ? puxando.then(() => puxarAtualizacoes()) : puxarAtualizacoes()).catch(() => { /* reserva: consulta periódica */ });
+  }, 400);
+}
+
+function ligarTempoReal() {
+  if (canalTempoReal || !configurado()) return;
+  canalTempoReal = iniciarTempoReal({
+    ...nuvem.dadosDoTempoReal(),
+    tabelas: ['sicep_resultados', 'sicep_participacao'],
+    aoEvento: aoEventoRemoto,
+    aoEstado: (e) => { situacaoTempoReal = e; notificarFila(); },
+  });
 }
 
 /** Itens da fila ainda não enviados, para o painel (com nomes para leitura humana). Uma avaliação = uma linha. */

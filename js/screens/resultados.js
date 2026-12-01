@@ -1,14 +1,17 @@
 import * as store from '../store.js';
 import {
   el, esc, icon, fmtNota, fmtData, iniciais,
-  toast, situacaoBadge, barraDesempenho, desempenhoTexto, badge, syncResultadoBadge,
+  toast, situacaoBadge, barraDesempenho, desempenhoTexto, badge, syncResultadoBadge, reagirEnquantoVisivel,
 } from '../ui.js';
 
 /**
- * Resultados — cada nota nasce em revisão.
+ * Resultados — consulta das notas já lidas.
  *
  * Regras que valem aqui:
- * - O professor seleciona alunos, abre a revisão e confirma CADA resultado.
+ * - A confirmação da nota acontece na tela de leitura (logo após fotografar o cartão).
+ *   Aqui NÃO há segunda confirmação: o professor só confere, relê ou exclui.
+ *   Leitura antiga ainda não confirmada aparece como "Não confirmada" e não entra
+ *   em médias nem no envio; para torná-la oficial, basta RELER e confirmar na leitura.
  * - O ENVIO ao SIDED+ NÃO é feito aqui: fica somente na tela da Avaliação
  *   (que usa o trimestre definido na criação). Aqui só se consulta o estado.
  * - Reler volta ao fluxo da câmera (QR do caderno → cartão) sem duplicar registro.
@@ -76,7 +79,7 @@ export default function resultados() {
           <span class="res-nome"><span class="avatar sm">${esc(iniciais(nome))}</span>${esc(nome)}</span>
           <span class="res-meta">${esc([turma?.nome, disc?.nome, fmtData(r.criado_em)].filter(Boolean).join(' · '))}</span>
           <span class="res-badges">
-            ${ok ? badge('Revisado', 'ok') : badge('A confirmar', 'warn')}
+            ${ok ? badge('Confirmado', 'ok') : badge('Não confirmada', 'warn')}
             ${r.enviado_em ? badge('Enviado ao SIDED+', 'y') : ''}
             ${syncResultadoBadge(r.sync)}
             ${situacaoBadge(r.situacao)}
@@ -133,10 +136,8 @@ export default function resultados() {
             ${r.acertos != null ? `${r.acertos} acerto(s)` : 'Nota registrada'}${r.enviado_em ? ' · já enviado ao SIDED+' : ''}
           </span>
           ${ok
-            ? `<span class="row" style="gap:6px">${badge('Revisado e confirmado', 'ok')}</span>`
-            : `<button class="btn btn-primary btn-sm" type="button" data-confirmar-rev="${esc(r.id)}">
-                 ${icon('check', 14)} Confirmar revisão
-               </button>`}
+            ? `<span class="row" style="gap:6px">${badge('Confirmado', 'ok')}</span>`
+            : `<span class="row" style="gap:6px">${badge('Não confirmada', 'warn')}</span>`}
         </div>
       </article>`;
   }
@@ -144,12 +145,12 @@ export default function resultados() {
   function abrirRevisao(ids) {
     const alvo = ids.filter((id) => store.resultados().some((r) => r.id === id));
     if (!alvo.length) {
-      toast('Selecione pelo menos um aluno para revisar.', 'err');
+      toast('Selecione pelo menos um aluno para conferir.', 'err');
       return;
     }
 
     if (modalAberto) modalAberto.remove();
-    const back = el('<div class="modal-back" data-modal><div class="modal res-modal" role="dialog" aria-modal="true" aria-label="Revisar resultados"></div></div>');
+    const back = el('<div class="modal-back" data-modal><div class="modal res-modal" role="dialog" aria-modal="true" aria-label="Conferir resultados"></div></div>');
     const caixa = back.querySelector('.modal');
     document.body.append(back);
     modalAberto = back;
@@ -158,13 +159,13 @@ export default function resultados() {
 
     function desenhar() {
       const itens = alvo.map((id) => store.resultados().find((x) => x.id === id)).filter(Boolean);
-      const revisados = itens.filter(confirmado).length;
+      const confirmados = itens.filter(confirmado).length;
 
       caixa.innerHTML = `
         <div class="row between" style="align-items:flex-start">
           <div>
-            <h2 style="margin:0">Revisar resultados</h2>
-            <p class="xs muted" style="margin:2px 0 0">${revisados} de ${itens.length} conferido(s). Cada aluno é confirmado individualmente.</p>
+            <h2 style="margin:0">Conferir resultados</h2>
+            <p class="xs muted" style="margin:2px 0 0">${confirmados} de ${itens.length} confirmado(s) na leitura. Nota não confirmada só passa a valer ao reler o cartão e confirmar.</p>
           </div>
           <button class="cf-btn dark" type="button" data-fechar aria-label="Fechar">${icon('close', 18)}</button>
         </div>
@@ -180,17 +181,6 @@ export default function resultados() {
 
       caixa.querySelectorAll('[data-fechar]').forEach((b) => b.addEventListener('click', fechar));
       caixa.querySelector('[data-voltar-lista]').addEventListener('click', fechar);
-
-      caixa.querySelectorAll('[data-confirmar-rev]').forEach((b) => {
-        b.addEventListener('click', async () => {
-          b.disabled = true;
-          const res = await store.confirmarResultado(b.dataset.confirmarRev);
-          if (!res.ok) { b.disabled = false; toast(res.erro, 'err'); return; }
-          toast('Revisão confirmada.', 'ok');
-          desenhar();
-          pintar();
-        });
-      });
     }
 
     back.addEventListener('click', (e) => { if (e.target === back) fechar(); });
@@ -212,7 +202,7 @@ export default function resultados() {
           <span class="xs muted">${um ? 'Escolha o que fazer com este resultado.' : 'RELER vale para um aluno por vez.'}</span>
         </div>
         <div class="row wrap" style="gap:8px">
-          <button class="btn btn-primary btn-sm" type="button" data-acao-revisar>${icon('check', 14)} REVISAR</button>
+          <button class="btn btn-primary btn-sm" type="button" data-acao-revisar>${icon('check', 14)} CONFERIR</button>
           <button class="btn btn-outline btn-sm" type="button" data-acao-reler ${um ? '' : 'disabled'}>${icon('camera', 14)} RELER</button>
           <button class="btn btn-outline btn-sm" type="button" data-acao-excluir>${icon('trash', 14)} EXCLUIR</button>
           <button class="btn btn-ghost btn-sm" type="button" data-acao-limpar>Limpar</button>
@@ -356,7 +346,7 @@ export default function resultados() {
       <div class="page-head res-head-page">
         <span class="eyebrow">Resultados</span>
         <h1>Notas e desempenho</h1>
-        <p>Selecione os alunos para revisar, reler ou excluir. O envio ao SIDED+ é feito na tela da <a href="#/avaliacoes">Avaliação</a>. Veja também o <a href="#/desempenho">desempenho por habilidade</a>.</p>
+        <p>Selecione os alunos para conferir, reler ou excluir. O envio ao SIDED+ é feito na tela da <a href="#/avaliacoes">Avaliação</a>. Veja também o <a href="#/desempenho">desempenho por habilidade</a>.</p>
       </div>
 
       <div class="card row between wrap" style="gap:10px;align-items:center">
@@ -368,9 +358,9 @@ export default function resultados() {
       </div>
 
       <div class="res-kpis">
-        <div class="kpi"><div class="kv">${fmtNota(media)}</div><div class="kl">Média revisada</div></div>
-        <div class="kpi"><div class="kv">${conf.length}</div><div class="kl">Revisadas</div></div>
-        <div class="kpi"><div class="kv">${pendentesEscopo}</div><div class="kl">A revisar</div></div>
+        <div class="kpi"><div class="kv">${fmtNota(media)}</div><div class="kl">Média confirmada</div></div>
+        <div class="kpi"><div class="kv">${conf.length}</div><div class="kl">Confirmadas</div></div>
+        <div class="kpi"><div class="kv">${pendentesEscopo}</div><div class="kl">Não confirmadas</div></div>
       </div>
 
       <div class="card res-filtros">
@@ -386,8 +376,8 @@ export default function resultados() {
       <div class="res-barra">
         <div class="chips" role="tablist" aria-label="Filtrar resultados">
           <button class="chip ${st.filtro === 'todos' ? 'on' : ''}" type="button" data-f="todos">Todos</button>
-          <button class="chip ${st.filtro === 'confirmados' ? 'on' : ''}" type="button" data-f="confirmados">Revisados</button>
-          <button class="chip ${st.filtro === 'revisao' ? 'on' : ''}" type="button" data-f="revisao">Pendentes</button>
+          <button class="chip ${st.filtro === 'confirmados' ? 'on' : ''}" type="button" data-f="confirmados">Confirmados</button>
+          <button class="chip ${st.filtro === 'revisao' ? 'on' : ''}" type="button" data-f="revisao">Não confirmados</button>
           <button class="chip ${st.filtro === 'enviados' ? 'on' : ''}" type="button" data-f="enviados">Enviados</button>
         </div>
         <div class="res-sel-tools">
@@ -473,6 +463,8 @@ export default function resultados() {
   }
 
   pintar();
+  // Alteração vinda de outro aparelho atualiza a lista sem recarregar (não com a revisão aberta).
+  reagirEnquantoVisivel(root, store.aoMudarSincronizacao, () => { if (!modalAberto) pintar(); });
   return {
     node: root,
     destroy: () => {

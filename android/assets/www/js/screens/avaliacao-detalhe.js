@@ -155,7 +155,7 @@ export default function avaliacaoDetalhe(params) {
         <div class="row between" style="align-items:flex-start">
           <div>
             <h2 style="margin:0">Enviar notas ao SIDED+</h2>
-            <p class="xs muted" style="margin:2px 0 0">Confira o que será enviado. Só entram notas revisadas, confirmadas e ainda não enviadas.</p>
+            <p class="xs muted" style="margin:2px 0 0">Confira o que será enviado. Só entram notas confirmadas na leitura e ainda não enviadas.</p>
           </div>
           <button class="cf-btn dark" type="button" data-fechar aria-label="Fechar" ${enviando ? 'disabled' : ''}>${icon('close', 18)}</button>
         </div>
