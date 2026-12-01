@@ -399,6 +399,21 @@ body.cam-open { overflow: hidden; overscroll-behavior: none; }
 .cf-pilha > * { pointer-events: auto; }
 .cf-pilha > [hidden] { display: none; }
 
+/* Zoom 1x/2x/3x: flutua junto dos avisos (não mexe na moldura). O zoom é digital e a MESMA região
+   vai para a tela, a foto e a leitura (js/leitor/zoom.js). */
+.cf-zoom {
+  align-self: center; display: flex; gap: 4px; margin: 6px 12px 0;
+  padding: 4px; border-radius: 999px; background: rgba(20,24,29,.72);
+}
+.cf-zoom[hidden] { display: none; }
+.cf-zoom-btn {
+  min-width: 48px; min-height: 36px; padding: 0 12px;
+  border: 0; border-radius: 999px; background: transparent; color: #fff;
+  font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.cf-zoom-btn.on { background: var(--y-500); color: var(--y-ink); }
+.cf-zoom-btn[disabled] { opacity: .5; cursor: not-allowed; }
+
 /* ---- Erro: trava a câmera; botão REPETIR enorme ---- */
 .cf-erro {
   position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center;

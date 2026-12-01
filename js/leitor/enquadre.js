@@ -39,6 +39,9 @@ const erro = (a, b) => {
   return s / a.length;
 };
 
+/** Erro quadrático médio entre duas grades normalizadas (0 = iguais; ~2 = sem relação). */
+export const erroEntreGrades = erro;
+
 /**
  * @param {Float32Array} previa  prévia normalizada (n amostras)
  * @param {(escala:number, dx:number, dy:number) => Float32Array} amostrarFoto
